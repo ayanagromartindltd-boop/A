@@ -1,0 +1,6 @@
+{
+  "name": "Market Rates",
+  "description": "Browse, search, compare, and save everyday local goods market rates in Bangladeshi taka (৳).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

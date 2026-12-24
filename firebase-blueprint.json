@@ -1,0 +1,219 @@
+{
+  "entities": {
+    "PriceReport": {
+      "title": "PriceReport",
+      "description": "A shopper-submitted local market price observation shared publicly without PII.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "cityId": {
+          "type": "string",
+          "enum": ["dhaka", "chattogram", "sylhet", "rajshahi", "khulna", "barishal", "rangpur", "mymensingh"]
+        },
+        "marketId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "marketName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "price": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "confirmCount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "authorUid",
+        "authorName",
+        "cityId",
+        "marketId",
+        "marketName",
+        "productId",
+        "price",
+        "confirmCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PriceConfirmation": {
+      "title": "PriceConfirmation",
+      "description": "Per-user confirmation record for a price report ensuring one vote per user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "reportId", "createdAt"]
+    },
+    "ShopperPreferences": {
+      "title": "ShopperPreferences",
+      "description": "Private synced shopper workspace preferences (saved items, checked items, quantities, budget, alerts, city, language).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "savedIds": {
+          "type": "array"
+        },
+        "checkedIds": {
+          "type": "array"
+        },
+        "quantities": {
+          "type": "object"
+        },
+        "targetAlerts": {
+          "type": "object"
+        },
+        "budgetCap": {
+          "type": "number"
+        },
+        "cityId": {
+          "type": "string",
+          "enum": ["dhaka", "chattogram", "sylhet", "rajshahi", "khulna", "barishal", "rangpur", "mymensingh"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "bn"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "savedIds",
+        "checkedIds",
+        "quantities",
+        "targetAlerts",
+        "budgetCap",
+        "cityId",
+        "language",
+        "updatedAt"
+      ]
+    },
+    "ShoppingTrip": {
+      "title": "ShoppingTrip",
+      "description": "Private immutable record of a completed shopping trip and total spend in Bangladeshi taka.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "marketName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "cityId": {
+          "type": "string",
+          "enum": ["dhaka", "chattogram", "sylhet", "rajshahi", "khulna", "barishal", "rangpur", "mymensingh"]
+        },
+        "totalSpend": {
+          "type": "number"
+        },
+        "budgetCap": {
+          "type": "number"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "marketName",
+        "cityId",
+        "totalSpend",
+        "budgetCap",
+        "itemCount",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/priceReports/{reportId}": {
+      "schema": { "$ref": "#/entities/PriceReport" },
+      "description": "Publicly readable active shopper-submitted local market price reports; verified signed-in users may submit and atomically confirm."
+    },
+    "/priceReports/{reportId}/confirmations/{userId}": {
+      "schema": { "$ref": "#/entities/PriceConfirmation" },
+      "description": "Per-user confirmation markers preventing duplicate confirmations and keeping confirmCount in atomic sync."
+    },
+    "/users/{userId}/preferences/shopper": {
+      "schema": { "$ref": "#/entities/ShopperPreferences" },
+      "description": "Private shopper state synced across devices for the authenticated owner only."
+    },
+    "/users/{userId}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/ShoppingTrip" },
+      "description": "Private historical shopping trip logs owned strictly by userId."
+    }
+  }
+}

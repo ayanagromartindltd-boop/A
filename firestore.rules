@@ -1,0 +1,277 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCityId(cityId) {
+      return cityId in [
+        'dhaka',
+        'chattogram',
+        'sylhet',
+        'rajshahi',
+        'khulna',
+        'barishal',
+        'rangpur',
+        'mymensingh'
+      ];
+    }
+
+    function isBoundedStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 64));
+    }
+
+    // ---- Entity Validation Blueprints ----
+    function isValidPriceReport(data) {
+      return data.keys().hasAll([
+          'authorUid',
+          'authorName',
+          'cityId',
+          'marketId',
+          'marketName',
+          'productId',
+          'price',
+          'confirmCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authorUid',
+          'authorName',
+          'cityId',
+          'marketId',
+          'marketName',
+          'productId',
+          'price',
+          'note',
+          'confirmCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && isValidCityId(data.cityId)
+        && isValidId(data.marketId) && data.marketId.size() <= 64
+        && data.marketName is string && data.marketName.size() >= 1 && data.marketName.size() <= 80
+        && isValidId(data.productId) && data.productId.size() <= 64
+        && data.price is number && data.price >= 1 && data.price <= 50000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.confirmCount is number && data.confirmCount >= 0 && data.confirmCount <= 100000
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConfirmation(data, reportId, userId) {
+      return data.keys().hasAll(['userId', 'reportId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'reportId', 'createdAt'])
+        && data.userId == userId
+        && data.reportId == reportId
+        && isValidId(data.userId)
+        && isValidId(data.reportId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidShopperPrefs(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'savedIds',
+          'checkedIds',
+          'quantities',
+          'targetAlerts',
+          'budgetCap',
+          'cityId',
+          'language',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'savedIds',
+          'checkedIds',
+          'quantities',
+          'targetAlerts',
+          'budgetCap',
+          'cityId',
+          'language',
+          'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isBoundedStringArray(data.savedIds, 60)
+        && isBoundedStringArray(data.checkedIds, 60)
+        && data.quantities is map && data.quantities.size() <= 60
+        && data.targetAlerts is map && data.targetAlerts.size() <= 60
+        && data.budgetCap is number && data.budgetCap >= 0 && data.budgetCap <= 1000000
+        && isValidCityId(data.cityId)
+        && data.language in ['en', 'bn']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShoppingTrip(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'marketName',
+          'cityId',
+          'totalSpend',
+          'budgetCap',
+          'itemCount',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'marketName',
+          'cityId',
+          'totalSpend',
+          'budgetCap',
+          'itemCount',
+          'summary',
+          'createdAt'
+        ])
+        && data.ownerId == userId
+        && data.marketName is string && data.marketName.size() >= 1 && data.marketName.size() <= 80
+        && isValidCityId(data.cityId)
+        && data.totalSpend is number && data.totalSpend >= 0 && data.totalSpend <= 1000000
+        && data.budgetCap is number && data.budgetCap >= 0 && data.budgetCap <= 1000000
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 240))
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Public Community Price Reports (Zero PII) ----
+    match /priceReports/{reportId} {
+      allow get: if isValidId(reportId) && (existing().status == 'active' || (isSignedIn() && existing().authorUid == request.auth.uid));
+      allow list: if resource.data.status == 'active';
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidPriceReport(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().confirmCount == 1
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidPriceReport(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Author updates own active report price/note or archives it
+          (
+            existing().authorUid == request.auth.uid
+            && existing().status == 'active'
+            && incoming().authorUid == existing().authorUid
+            && incoming().cityId == existing().cityId
+            && incoming().marketId == existing().marketId
+            && incoming().productId == existing().productId
+            && incoming().createdAt == existing().createdAt
+            && incoming().confirmCount == existing().confirmCount
+            && incoming().diff(existing()).affectedKeys().hasOnly(['price', 'note', 'status', 'updatedAt'])
+          )
+          // Action 2: Community shopper confirms report (atomic batch with confirmation doc)
+          || (
+            existing().status == 'active'
+            && existing().authorUid != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt'])
+            && incoming().confirmCount == existing().confirmCount + 1
+            && !exists(/databases/$(database)/documents/priceReports/$(reportId)/confirmations/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/priceReports/$(reportId)/confirmations/$(request.auth.uid))
+          )
+          // Action 3: Community shopper removes their confirmation (atomic batch)
+          || (
+            existing().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt'])
+            && incoming().confirmCount == existing().confirmCount - 1
+            && exists(/databases/$(database)/documents/priceReports/$(reportId)/confirmations/$(request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/priceReports/$(reportId)/confirmations/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(reportId)
+        && existing().authorUid == request.auth.uid;
+
+      // Subcollection: Confirmation markers (one per verified user per report)
+      match /confirmations/{userId} {
+        allow get: if isOwner(userId) && isValidId(reportId) && isValidId(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(reportId)
+          && isValidId(userId)
+          && isValidConfirmation(incoming(), reportId, userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/priceReports/$(reportId))
+          && getAfter(/databases/$(database)/documents/priceReports/$(reportId)).data.confirmCount
+             == get(/databases/$(database)/documents/priceReports/$(reportId)).data.confirmCount + 1;
+
+        allow delete: if isSignedIn()
+          && isOwner(userId)
+          && isValidId(reportId)
+          && isValidId(userId)
+          && exists(/databases/$(database)/documents/priceReports/$(reportId))
+          && getAfter(/databases/$(database)/documents/priceReports/$(reportId)).data.confirmCount
+             == get(/databases/$(database)/documents/priceReports/$(reportId)).data.confirmCount - 1;
+
+        allow update: if false;
+      }
+    }
+
+    // ---- Private Shopper Workspace ----
+    match /users/{userId}/preferences/shopper {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list, delete: if false;
+
+      allow create, update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidShopperPrefs(incoming(), userId)
+        && incoming().updatedAt == request.time;
+    }
+
+    // ---- Private Shopping Trip History ----
+    match /users/{userId}/trips/{tripId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(tripId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(tripId)
+        && isValidShoppingTrip(incoming(), userId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(tripId);
+    }
+  }
+}
