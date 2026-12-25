@@ -121,6 +121,54 @@
   }
 }
 
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes live-ring {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+@keyframes drop-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.025);
+  }
+}
+
+@keyframes target-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--trend-down) 42%, transparent),
+      0 0 8px 0 color-mix(in srgb, var(--trend-down) 24%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--trend-down) 0%, transparent),
+      0 0 14px 2px color-mix(in srgb, var(--trend-down) 36%, transparent);
+  }
+}
+
 .animate-sheet-in {
   animation: sheet-in 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
@@ -133,10 +181,30 @@
   animation: fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+.animate-live-pulse {
+  animation: live-pulse 2.2s ease-in-out infinite;
+}
+
+.animate-live-ring {
+  animation: live-ring 2.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.animate-drop-pulse {
+  animation: drop-pulse 3s ease-in-out infinite;
+}
+
+.animate-target-glow {
+  animation: target-glow 2.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-sheet-in,
   .animate-toast-in,
-  .animate-fade-in {
+  .animate-fade-in,
+  .animate-live-pulse,
+  .animate-live-ring,
+  .animate-drop-pulse,
+  .animate-target-glow {
     animation: none;
   }
 }

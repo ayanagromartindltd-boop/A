@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -9,8 +10,13 @@ import {
   Check,
   ChevronLeft,
   Copy,
+  ExternalLink,
+  Flag,
+  Globe,
+  Loader2,
   Plus,
   Share2,
+  ShieldCheck,
   ThumbsUp,
   Trash2,
   X,
@@ -18,6 +24,7 @@ import {
 import { getCityById } from '../data/cities';
 import { CATEGORY_LABELS, TRANSLATIONS, toLocaleDigits } from '../i18n/translations';
 import type { CityId, Language, MarketRate, PriceReport } from '../types/market';
+import { buildContributorMap, getTrustBadgeLabel } from '../utils/contributors';
 import {
   formatRelativeTime,
   formatSignedTaka,
@@ -36,7 +43,9 @@ interface RateDetailViewProps {
   saved: boolean;
   alertPrice?: number;
   reports: PriceReport[];
+  pinnedMarketIds?: string[];
   confirmedIds: Record<string, boolean>;
+  flaggedIds: Record<string, boolean>;
   user: User | null;
   onToggleSaved: () => void;
   onSetAlert: (price: number | null) => void;
@@ -49,11 +58,33 @@ interface RateDetailViewProps {
     note?: string;
   }) => Promise<unknown>;
   onToggleConfirmReport: (report: PriceReport) => Promise<void>;
+  onFlagReport: (report: PriceReport) => Promise<boolean>;
   onDeleteReport: (reportId: string) => Promise<void>;
   onRequestSignIn: () => Promise<boolean>;
   onToast: (message: string) => void;
+  onCompareMarkets?: () => void;
+  onOpenHistory?: () => void;
   onClose?: () => void;
   mode: 'panel' | 'sheet';
+}
+
+interface WebLookupSource {
+  url: string;
+  title?: string;
+}
+
+interface WebLookupResult {
+  summary: string;
+  sources: WebLookupSource[];
+  checkedAt: string;
+}
+
+function getSourceHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
 }
 
 export function RateDetailView({
@@ -63,15 +94,20 @@ export function RateDetailView({
   saved,
   alertPrice,
   reports,
+  pinnedMarketIds = [],
   confirmedIds,
+  flaggedIds,
   user,
   onToggleSaved,
   onSetAlert,
   onSubmitReport,
   onToggleConfirmReport,
+  onFlagReport,
   onDeleteReport,
   onRequestSignIn,
   onToast,
+  onCompareMarkets,
+  onOpenHistory,
   onClose,
   mode,
 }: RateDetailViewProps) {
@@ -93,6 +129,12 @@ export function RateDetailView({
   const [submitting, setSubmitting] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
+  const [flagBusyId, setFlagBusyId] = useState<string | null>(null);
+
+  // Official & web price lookup state
+  const [webLoading, setWebLoading] = useState(false);
+  const [webResult, setWebResult] = useState<WebLookupResult | null>(null);
+  const [webError, setWebError] = useState<string | null>(null);
 
   useEffect(() => {
     const nextDefault = rate.portions.find((p) => p.multiplier === 1) ?? rate.portions[0];
@@ -102,6 +144,9 @@ export function RateDetailView({
     setReportPrice(String(rate.price));
     setReportNote('');
     setReportError(null);
+    setWebResult(null);
+    setWebError(null);
+    setWebLoading(false);
   }, [rate.id, rate.portions, rate.price]);
 
   useEffect(() => {
@@ -110,6 +155,9 @@ export function RateDetailView({
 
   useEffect(() => {
     setReportMarketId(city.markets[0].id);
+    setWebResult(null);
+    setWebError(null);
+    setWebLoading(false);
   }, [cityId, city.markets]);
 
   const activePortion =
@@ -125,6 +173,7 @@ export function RateDetailView({
   const itemReports = reports
     .filter((r) => r.cityId === cityId && r.productId === rate.id && r.status === 'active')
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  const contributorMap = buildContributorMap(reports);
 
   const TrendIcon =
     direction === 'down' ? ArrowDownRight : direction === 'up' ? ArrowUpRight : ArrowRight;
@@ -239,6 +288,59 @@ export function RateDetailView({
     }
   };
 
+  const handleFlag = async (report: PriceReport) => {
+    if (!user) {
+      const ok = await onRequestSignIn();
+      if (!ok) return;
+    }
+    if (flaggedIds[report.id]) return;
+    setFlagBusyId(report.id);
+    try {
+      const didFlag = await onFlagReport(report);
+      if (didFlag) {
+        onToast(t.reportFlaggedToast);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : t.errorPrefix);
+    } finally {
+      setFlagBusyId(null);
+    }
+  };
+
+  const handleCheckWebPrice = async () => {
+    setWebLoading(true);
+    setWebError(null);
+    try {
+      const response = await fetch('/api/market-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          product: rate.product,
+          city: city.name,
+          lang,
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        summary?: string;
+        sources?: WebLookupSource[];
+        checkedAt?: string;
+        error?: string;
+      };
+      if (!response.ok || !payload.summary) {
+        throw new Error(payload.error || t.errorPrefix);
+      }
+      setWebResult({
+        summary: payload.summary,
+        sources: Array.isArray(payload.sources) ? payload.sources : [],
+        checkedAt: payload.checkedAt || new Date().toISOString(),
+      });
+    } catch (err) {
+      setWebError(err instanceof Error ? err.message : t.errorPrefix);
+    } finally {
+      setWebLoading(false);
+    }
+  };
+
   return (
     <div
       className={
@@ -282,6 +384,12 @@ export function RateDetailView({
               <span>{unitLabel}</span>
               <span aria-hidden="true">·</span>
               <span>{lang === 'bn' ? city.banglaName : city.name}</span>
+              {rate.origin === 'imported' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-ink">{t.importedLabel}</span>
+                </>
+              )}
             </div>
             <h2 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-ink text-balance">
               {primaryTitle}
@@ -296,7 +404,7 @@ export function RateDetailView({
           <button
             type="button"
             onClick={handleCopy}
-            aria-label="Copy rate details"
+            aria-label={lang === 'bn' ? 'দর কপি করুন' : 'Copy rate details'}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line text-ink-muted hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent transition-colors"
           >
             {copied ? (
@@ -316,7 +424,13 @@ export function RateDetailView({
               </span>
               <span className="ml-2 text-sm text-ink-muted">{unitLabel}</span>
             </div>
-            <div className={`flex items-center gap-1 text-sm font-medium tabular-nums ${trendTextClass}`}>
+            <div
+              className={`inline-flex items-center gap-1 text-sm font-medium tabular-nums ${
+                direction === 'down'
+                  ? 'animate-drop-pulse rounded-lg bg-down-soft px-2 py-1 font-semibold text-down'
+                  : trendTextClass
+              }`}
+            >
               <TrendIcon className="h-4 w-4" aria-hidden="true" />
               <span>
                 {direction === 'steady'
@@ -355,7 +469,13 @@ export function RateDetailView({
               <span>{t.targetAlert}</span>
             </h3>
             {alertPrice && (
-              <span className={`text-xs font-semibold tabular-nums ${alertHit ? 'text-down' : 'text-ink-muted'}`}>
+              <span
+                className={`text-xs font-semibold tabular-nums ${
+                  alertHit
+                    ? 'animate-drop-pulse rounded-md bg-down-soft px-1.5 py-0.5 text-down'
+                    : 'text-ink-muted'
+                }`}
+              >
                 {alertHit
                   ? t.alertReached
                   : t.alertAtOrBelow(formatTaka(alertPrice, { lang }))}
@@ -430,41 +550,82 @@ export function RateDetailView({
 
         {/* Historical Chart */}
         <div className="space-y-2 border-t border-line pt-4">
-          <h3 className="text-sm font-semibold text-ink">{t.priceTrend}</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-ink">{t.priceTrend}</h3>
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="text-xs font-semibold text-accent hover:underline whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+              >
+                {lang === 'bn' ? '৩০ দিনের চার্ট ও অস্থিরতা' : '30-day volatility view'}
+              </button>
+            )}
+          </div>
           <TrendSparkline
             values7d={rate.history7d}
             values30d={rate.history30d}
             direction={direction}
             lang={lang}
+            onExpand={onOpenHistory}
           />
         </div>
 
         {/* Local Market Comparison */}
         <div className="space-y-3 border-t border-line pt-4">
-          <div className="flex items-baseline justify-between">
-            <h3 className="text-sm font-semibold text-ink">{t.acrossMarkets}</h3>
-            <span className="text-xs text-ink-muted">{unitLabel}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">{t.acrossMarkets}</h3>
+              <span className="text-xs text-ink-muted">{unitLabel}</span>
+            </div>
+            {onCompareMarkets && (
+              <button
+                type="button"
+                onClick={onCompareMarkets}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-accent-soft px-2.5 text-xs font-semibold text-accent hover:opacity-90 whitespace-nowrap shrink-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{lang === 'bn' ? 'শহর তুলনা' : 'Compare Cities'}</span>
+              </button>
+            )}
           </div>
           <div className="space-y-2.5">
             {[...rate.marketPrices]
-              .sort((a, b) => a.price - b.price)
-              .map((entry, idx) => {
+              .sort((a, b) => {
+                const aPinned = pinnedMarketIds.includes(a.marketId) ? 1 : 0;
+                const bPinned = pinnedMarketIds.includes(b.marketId) ? 1 : 0;
+                if (bPinned !== aPinned) return bPinned - aPinned;
+                return a.price - b.price;
+              })
+              .map((entry) => {
                 const widthPercent =
                   maxMarketPrice === minMarketPrice
                     ? 55
                     : 28 + ((entry.price - minMarketPrice) / rangeSpan) * 72;
-                const isLowest = idx === 0;
+                const isLowest = entry.price === minMarketPrice;
+                const isPinned = pinnedMarketIds.includes(entry.marketId);
                 const entryLabel = lang === 'bn' ? entry.marketBanglaName : entry.marketName;
                 return (
                   <div key={entry.marketId} className="space-y-1">
                     <div className="flex items-baseline justify-between gap-2 text-xs">
-                      <span className={`truncate ${isLowest ? 'font-semibold text-ink' : 'text-ink-muted'}`}>
+                      <span className={`truncate ${isLowest || isPinned ? 'font-semibold text-ink' : 'text-ink-muted'}`}>
                         {entryLabel}
+                        {isPinned && (
+                          <span className="ml-1.5 font-medium text-accent">
+                            · {lang === 'bn' ? 'পিন করা' : 'Pinned'}
+                          </span>
+                        )}
                         {isLowest && (
                           <span className="ml-1.5 font-normal text-down">· {t.lowest}</span>
                         )}
                         {entry.isLive && (
-                          <span className="ml-1.5 font-medium text-accent">· {t.live}</span>
+                          <span className="ml-1.5 inline-flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent align-middle">
+                            <span className="relative inline-flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
+                              <span className="animate-live-ring absolute inline-flex h-full w-full rounded-full bg-accent" />
+                              <span className="animate-live-pulse relative inline-flex h-1.5 w-1.5 rounded-full bg-accent" />
+                            </span>
+                            <span>{t.live}</span>
+                          </span>
                         )}
                       </span>
                       <span className="font-mono font-semibold tabular-nums text-ink shrink-0">
@@ -483,6 +644,73 @@ export function RateDetailView({
                 );
               })}
           </div>
+        </div>
+
+        {/* Official & Web Price Lookup */}
+        <div className="space-y-2.5 border-t border-line pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-ink">
+                <Globe className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+                <span>{t.webPriceTitle}</span>
+              </h3>
+              <p className="mt-0.5 text-xs text-ink-muted">{t.webPriceHint}</p>
+            </div>
+            <button
+              type="button"
+              disabled={webLoading}
+              onClick={() => void handleCheckWebPrice()}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-subtle px-3 text-xs font-semibold text-ink hover:bg-line/60 disabled:opacity-60 whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {webLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{webLoading ? t.checkingWebPrice : t.checkWebPrice}</span>
+            </button>
+          </div>
+
+          {webError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-up/30 bg-up-soft px-3 py-2.5 text-xs text-up"
+            >
+              {webError}
+            </div>
+          )}
+
+          {webResult && (
+            <div className="space-y-2.5 rounded-xl border border-line bg-surface-subtle/50 p-3.5 text-xs leading-relaxed text-ink">
+              <p className="whitespace-pre-line">{webResult.summary}</p>
+              <p className="text-[11px] text-ink-muted">
+                {lang === 'bn' ? 'যাচাই করা হয়েছে:' : 'Checked:'}{' '}
+                {formatRelativeTime(Date.parse(webResult.checkedAt) || Date.now(), lang)}
+              </p>
+              {webResult.sources.length > 0 && (
+                <div className="space-y-1 border-t border-line pt-2">
+                  <p className="text-[11px] font-semibold text-ink-muted">{t.sourcesLabel}</p>
+                  <ul className="flex flex-wrap gap-x-3 gap-y-1">
+                    {webResult.sources.map((src) => (
+                      <li key={src.url}>
+                        <a
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+                        >
+                          <span className="max-w-[190px] truncate">
+                            {src.title || getSourceHost(src.url)}
+                          </span>
+                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Live Community Price Reports */}
@@ -577,6 +805,8 @@ export function RateDetailView({
               {itemReports.slice(0, 5).map((report) => {
                 const isOwn = user?.uid === report.authorUid;
                 const isConfirmed = Boolean(confirmedIds[report.id]);
+                const isFlagged = Boolean(flaggedIds[report.id]);
+                const flagCount = report.flagCount ?? 0;
                 const marketObj = city.markets.find((m) => m.id === report.marketId);
                 const mName =
                   lang === 'bn'
@@ -598,12 +828,33 @@ export function RateDetailView({
                       </span>
                     </div>
                     {report.note && <p className="text-ink-muted">{report.note}</p>}
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                      <span className="text-ink-muted">
-                        {report.authorName} ·{' '}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <span className="inline-flex flex-wrap items-center gap-x-1.5 text-ink-muted">
+                        <span className="font-medium text-ink">{report.authorName}</span>
+                        {(() => {
+                          const contributor = contributorMap.get(report.authorUid);
+                          const trustBadge = contributor
+                            ? getTrustBadgeLabel(contributor.tier, lang)
+                            : null;
+                          return trustBadge ? (
+                            <span className="inline-flex items-center gap-0.5 font-medium text-accent">
+                              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                              {trustBadge}
+                            </span>
+                          ) : null;
+                        })()}
+                        <span aria-hidden="true">·</span>
                         <span className="tabular-nums">
                           {toLocaleDigits(String(report.confirmCount), lang)} {t.confirmed.toLowerCase()}
                         </span>
+                        {flagCount > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-up tabular-nums">
+                              {toLocaleDigits(String(flagCount), lang)} {t.flaggedReport.toLowerCase()}
+                            </span>
+                          </>
+                        )}
                       </span>
                       {isOwn ? (
                         <button
@@ -615,19 +866,35 @@ export function RateDetailView({
                           <span>{t.deleteReport}</span>
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={confirmBusyId === report.id}
-                          onClick={() => void handleConfirm(report)}
-                          className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
-                            isConfirmed
-                              ? 'bg-accent-soft text-accent'
-                              : 'bg-surface-subtle text-ink hover:bg-line/60'
-                          }`}
-                        >
-                          <ThumbsUp className="h-3 w-3" aria-hidden="true" />
-                          <span>{isConfirmed ? t.confirmed : t.confirmPrice}</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={confirmBusyId === report.id}
+                            onClick={() => void handleConfirm(report)}
+                            className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors ${
+                              isConfirmed
+                                ? 'bg-accent-soft text-accent'
+                                : 'bg-surface-subtle text-ink hover:bg-line/60'
+                            }`}
+                          >
+                            <ThumbsUp className="h-3 w-3" aria-hidden="true" />
+                            <span>{isConfirmed ? t.confirmed : t.confirmPrice}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isFlagged || flagBusyId === report.id}
+                            onClick={() => void handleFlag(report)}
+                            aria-label={isFlagged ? t.flaggedReport : t.flagReport}
+                            className={`inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors disabled:opacity-70 ${
+                              isFlagged
+                                ? 'bg-up-soft text-up'
+                                : 'text-ink-muted hover:bg-up-soft hover:text-up'
+                            }`}
+                          >
+                            <Flag className="h-3 w-3" aria-hidden="true" />
+                            <span>{isFlagged ? t.flaggedReport : t.flagReport}</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                   </li>

@@ -49,6 +49,10 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 64));
     }
 
+    function isBoundedMapArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
     // ---- Entity Validation Blueprints ----
     function isValidPriceReport(data) {
       return data.keys().hasAll([
@@ -74,6 +78,7 @@ service cloud.firestore {
           'price',
           'note',
           'confirmCount',
+          'flagCount',
           'status',
           'createdAt',
           'updatedAt'
@@ -87,12 +92,13 @@ service cloud.firestore {
         && data.price is number && data.price >= 1 && data.price <= 50000
         && (!('note' in data) || (data.note is string && data.note.size() <= 200))
         && data.confirmCount is number && data.confirmCount >= 0 && data.confirmCount <= 100000
+        && (!('flagCount' in data) || (data.flagCount is number && data.flagCount >= 0 && data.flagCount <= 1000))
         && data.status in ['active', 'archived']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    function isValidConfirmation(data, reportId, userId) {
+    function isValidReportMarker(data, reportId, userId) {
       return data.keys().hasAll(['userId', 'reportId', 'createdAt'])
         && data.keys().hasOnly(['userId', 'reportId', 'createdAt'])
         && data.userId == userId
@@ -118,6 +124,8 @@ service cloud.firestore {
           'ownerId',
           'savedIds',
           'checkedIds',
+          'customItems',
+          'pinnedMarketIds',
           'quantities',
           'targetAlerts',
           'budgetCap',
@@ -128,7 +136,9 @@ service cloud.firestore {
         && data.ownerId == userId
         && isBoundedStringArray(data.savedIds, 60)
         && isBoundedStringArray(data.checkedIds, 60)
-        && data.quantities is map && data.quantities.size() <= 60
+        && (!('customItems' in data) || isBoundedMapArray(data.customItems, 40))
+        && (!('pinnedMarketIds' in data) || isBoundedStringArray(data.pinnedMarketIds, 40))
+        && data.quantities is map && data.quantities.size() <= 100
         && data.targetAlerts is map && data.targetAlerts.size() <= 60
         && data.budgetCap is number && data.budgetCap >= 0 && data.budgetCap <= 1000000
         && isValidCityId(data.cityId)
@@ -166,6 +176,10 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function existingFlagCount(data) {
+      return ('flagCount' in data) ? data.flagCount : 0;
+    }
+
     // ---- Public Community Price Reports (Zero PII) ----
     match /priceReports/{reportId} {
       allow get: if isValidId(reportId) && (existing().status == 'active' || (isSignedIn() && existing().authorUid == request.auth.uid));
@@ -176,6 +190,7 @@ service cloud.firestore {
         && isValidPriceReport(incoming())
         && incoming().authorUid == request.auth.uid
         && incoming().confirmCount == 1
+        && (!('flagCount' in incoming()) || incoming().flagCount == 0)
         && incoming().status == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -214,13 +229,26 @@ service cloud.firestore {
             && exists(/databases/$(database)/documents/priceReports/$(reportId)/confirmations/$(request.auth.uid))
             && !existsAfter(/databases/$(database)/documents/priceReports/$(reportId)/confirmations/$(request.auth.uid))
           )
+          // Action 4: Community shopper flags suspicious report; auto-archives at 3 flags
+          || (
+            existing().status == 'active'
+            && existing().authorUid != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['flagCount', 'status', 'updatedAt'])
+            && incoming().flagCount == existingFlagCount(existing()) + 1
+            && (
+              (incoming().flagCount < 3 && incoming().status == 'active')
+              || (incoming().flagCount >= 3 && incoming().status == 'archived')
+            )
+            && !exists(/databases/$(database)/documents/priceReports/$(reportId)/flags/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/priceReports/$(reportId)/flags/$(request.auth.uid))
+          )
         );
 
       allow delete: if isSignedIn()
         && isValidId(reportId)
         && existing().authorUid == request.auth.uid;
 
-      // Subcollection: Confirmation markers (one per verified user per report)
+      // Subcollection: Confirmation markers
       match /confirmations/{userId} {
         allow get: if isOwner(userId) && isValidId(reportId) && isValidId(userId);
         allow list: if false;
@@ -229,7 +257,7 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidId(reportId)
           && isValidId(userId)
-          && isValidConfirmation(incoming(), reportId, userId)
+          && isValidReportMarker(incoming(), reportId, userId)
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/priceReports/$(reportId))
           && getAfter(/databases/$(database)/documents/priceReports/$(reportId)).data.confirmCount
@@ -244,6 +272,24 @@ service cloud.firestore {
              == get(/databases/$(database)/documents/priceReports/$(reportId)).data.confirmCount - 1;
 
         allow update: if false;
+      }
+
+      // Subcollection: Suspicious report flag markers
+      match /flags/{userId} {
+        allow get: if isOwner(userId) && isValidId(reportId) && isValidId(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(reportId)
+          && isValidId(userId)
+          && isValidReportMarker(incoming(), reportId, userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/priceReports/$(reportId))
+          && getAfter(/databases/$(database)/documents/priceReports/$(reportId)).data.flagCount
+             == existingFlagCount(get(/databases/$(database)/documents/priceReports/$(reportId)).data) + 1;
+
+        allow update, delete: if false;
       }
     }
 
@@ -272,6 +318,398 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(tripId);
+    }
+
+    // ---- ERP Daily Price Operations & RBAC ----
+    function isPrimaryOwnerAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'ayanagromartindltd@gmail.com';
+    }
+
+    function hasRole(roles) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/erpRoles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/erpRoles/$(request.auth.uid)).data.role in roles;
+    }
+
+    function isErpAdmin() {
+      return isPrimaryOwnerAdmin() || hasRole(['admin']);
+    }
+
+    function isErpOperator() {
+      return isErpAdmin() || hasRole(['price_officer']);
+    }
+
+    function isValidErpRoleDoc(data, targetUid) {
+      return data.keys().hasAll(['uid', 'label', 'role', 'assignedBy', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'label', 'role', 'assignedBy', 'updatedAt'])
+        && data.uid == targetUid
+        && isValidId(targetUid)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.role in ['admin', 'price_officer']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedPricesDoc(data) {
+      return data.keys().hasAll([
+          'version',
+          'effectiveDate',
+          'prices',
+          'publishedByUid',
+          'publishedByName',
+          'changedCount',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'version',
+          'effectiveDate',
+          'note',
+          'prices',
+          'publishedByUid',
+          'publishedByName',
+          'changedCount',
+          'updatedAt'
+        ])
+        && data.version is number && data.version >= 1 && data.version <= 1000000
+        && data.effectiveDate is string && data.effectiveDate.size() == 10
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.prices is map && data.prices.size() >= 1 && data.prices.size() <= 200
+        && isValidId(data.publishedByUid)
+        && data.publishedByName is string && data.publishedByName.size() >= 1 && data.publishedByName.size() <= 80
+        && data.changedCount is number && data.changedCount >= 0 && data.changedCount <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailySheetDoc(data) {
+      return data.keys().hasAll([
+          'version',
+          'effectiveDate',
+          'action',
+          'prices',
+          'publishedByUid',
+          'publishedByName',
+          'changedCount',
+          'publishedAt'
+        ])
+        && data.keys().hasOnly([
+          'version',
+          'effectiveDate',
+          'action',
+          'note',
+          'prices',
+          'publishedByUid',
+          'publishedByName',
+          'changedCount',
+          'publishedAt'
+        ])
+        && data.version is number && data.version >= 1 && data.version <= 1000000
+        && data.effectiveDate is string && data.effectiveDate.size() == 10
+        && data.action in ['publish', 'rollback']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.prices is map && data.prices.size() >= 1 && data.prices.size() <= 200
+        && isValidId(data.publishedByUid)
+        && data.publishedByName is string && data.publishedByName.size() >= 1 && data.publishedByName.size() <= 80
+        && data.changedCount is number && data.changedCount >= 0 && data.changedCount <= 200
+        && data.publishedAt is timestamp;
+    }
+
+    match /publishedPrices/{docId} {
+      allow get: if docId == 'current';
+      allow list: if false;
+      allow create, update: if docId == 'current'
+        && isErpOperator()
+        && isValidPublishedPricesDoc(incoming())
+        && incoming().publishedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /dailyPriceSheets/{sheetId} {
+      allow get, list: if isErpOperator();
+      allow create: if isValidId(sheetId)
+        && isErpOperator()
+        && isValidDailySheetDoc(incoming())
+        && incoming().publishedByUid == request.auth.uid
+        && incoming().publishedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /erpRoles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isErpAdmin());
+      allow list: if isErpAdmin();
+      allow create, update: if isErpAdmin()
+        && isValidId(userId)
+        && isValidErpRoleDoc(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isErpAdmin() && isValidId(userId);
+    }
+
+    // ---- ERP Phase 2: Product Catalog, History Feed, Orders/Ledger & Alerts ----
+    function isValidCategory(cat) {
+      return cat in ['Essentials', 'Vegetables', 'Fish & Meat', 'Dairy & Eggs', 'Spices', 'Pantry'];
+    }
+
+    function isValidCatalogProduct(data, productId) {
+      return data.keys().hasAll([
+          'id',
+          'product',
+          'banglaName',
+          'variety',
+          'varietyBn',
+          'category',
+          'origin',
+          'unit',
+          'unitBn',
+          'unitShort',
+          'unitShortBn',
+          'basePrice',
+          'active',
+          'isCustom',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'product',
+          'banglaName',
+          'variety',
+          'varietyBn',
+          'category',
+          'origin',
+          'unit',
+          'unitBn',
+          'unitShort',
+          'unitShortBn',
+          'basePrice',
+          'stockQty',
+          'active',
+          'isCustom',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.id == productId
+        && isValidId(productId) && productId.size() <= 64
+        && data.product is string && data.product.size() >= 1 && data.product.size() <= 80
+        && data.banglaName is string && data.banglaName.size() >= 1 && data.banglaName.size() <= 80
+        && data.variety is string && data.variety.size() <= 100
+        && data.varietyBn is string && data.varietyBn.size() <= 100
+        && isValidCategory(data.category)
+        && data.origin in ['local', 'imported']
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && data.unitBn is string && data.unitBn.size() >= 1 && data.unitBn.size() <= 40
+        && data.unitShort is string && data.unitShort.size() >= 1 && data.unitShort.size() <= 20
+        && data.unitShortBn is string && data.unitShortBn.size() >= 1 && data.unitShortBn.size() <= 20
+        && data.basePrice is number && data.basePrice >= 1 && data.basePrice <= 50000
+        && (!('stockQty' in data) || (data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000))
+        && data.active is bool
+        && data.isCustom is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidPriceHistoryDoc(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'version', 'prices', 'publishedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['dateKey', 'version', 'prices', 'publishedByUid', 'updatedAt'])
+        && data.dateKey == dateKey
+        && isValidDateKey(dateKey)
+        && data.version is number && data.version >= 1 && data.version <= 1000000
+        && data.prices is map && data.prices.size() >= 1 && data.prices.size() <= 200
+        && isValidId(data.publishedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDealerAccount(data, dealerId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'phone',
+          'cityId',
+          'marketName',
+          'tier',
+          'totalBilled',
+          'totalPaid',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'phone',
+          'cityId',
+          'marketName',
+          'tier',
+          'totalBilled',
+          'totalPaid',
+          'note',
+          'updatedAt'
+        ])
+        && data.id == dealerId
+        && isValidId(dealerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.phone is string && data.phone.size() <= 30
+        && isValidCityId(data.cityId)
+        && data.marketName is string && data.marketName.size() <= 80
+        && data.tier in ['retail', 'wholesale', 'dealer']
+        && data.totalBilled is number && data.totalBilled >= 0 && data.totalBilled <= 100000000
+        && data.totalPaid is number && data.totalPaid >= 0 && data.totalPaid <= 100000000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDealerOrder(data, orderId) {
+      return data.keys().hasAll([
+          'id',
+          'invoiceNo',
+          'dealerId',
+          'dealerName',
+          'dealerPhone',
+          'tier',
+          'items',
+          'subtotal',
+          'discount',
+          'totalAmount',
+          'paidAmount',
+          'paymentStatus',
+          'status',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'invoiceNo',
+          'dealerId',
+          'dealerName',
+          'dealerPhone',
+          'tier',
+          'items',
+          'subtotal',
+          'discount',
+          'totalAmount',
+          'paidAmount',
+          'paymentStatus',
+          'status',
+          'note',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == orderId
+        && isValidId(orderId)
+        && data.invoiceNo is string && data.invoiceNo.size() >= 1 && data.invoiceNo.size() <= 40
+        && isValidId(data.dealerId)
+        && data.dealerName is string && data.dealerName.size() >= 1 && data.dealerName.size() <= 80
+        && data.dealerPhone is string && data.dealerPhone.size() <= 30
+        && data.tier in ['retail', 'wholesale', 'dealer']
+        && isBoundedMapArray(data.items, 60) && data.items.size() >= 1
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 50000000
+        && data.discount is number && data.discount >= 0 && data.discount <= 50000000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 50000000
+        && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 50000000
+        && data.paymentStatus in ['paid', 'partial', 'unpaid']
+        && data.status in ['pending', 'dispatched', 'delivered', 'cancelled']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAlertBroadcast(data, alertId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'message',
+          'effectiveDate',
+          'droppedCount',
+          'droppedItems',
+          'createdByUid',
+          'createdByName',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'message',
+          'effectiveDate',
+          'droppedCount',
+          'droppedItems',
+          'createdByUid',
+          'createdByName',
+          'createdAt'
+        ])
+        && data.id == alertId
+        && isValidId(alertId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && isValidDateKey(data.effectiveDate)
+        && data.droppedCount is number && data.droppedCount >= 0 && data.droppedCount <= 200
+        && isBoundedMapArray(data.droppedItems, 40)
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    match /catalogProducts/{productId} {
+      allow get, list: if true;
+      allow create, update: if isErpOperator()
+        && isValidId(productId)
+        && isValidCatalogProduct(incoming(), productId)
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isErpAdmin() && isValidId(productId);
+    }
+
+    match /dailyPriceHistory/{dateKey} {
+      allow get, list: if true;
+      allow create, update: if isValidDateKey(dateKey)
+        && isErpOperator()
+        && isValidPriceHistoryDoc(incoming(), dateKey)
+        && incoming().publishedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /dealerAccounts/{dealerId} {
+      allow get, list: if isErpOperator();
+      allow create, update: if isErpOperator()
+        && isValidId(dealerId)
+        && isValidDealerAccount(incoming(), dealerId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isErpAdmin() && isValidId(dealerId);
+    }
+
+    match /dealerOrders/{orderId} {
+      allow get, list: if isErpOperator();
+      allow create: if isErpOperator()
+        && isValidId(orderId)
+        && isValidDealerOrder(incoming(), orderId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isErpOperator()
+        && isValidId(orderId)
+        && isValidDealerOrder(incoming(), orderId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isErpAdmin() && isValidId(orderId);
+    }
+
+    match /alertBroadcasts/{alertId} {
+      allow get, list: if true;
+      allow create: if isErpOperator()
+        && isValidId(alertId)
+        && isValidAlertBroadcast(incoming(), alertId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isErpAdmin() && isValidId(alertId);
     }
   }
 }

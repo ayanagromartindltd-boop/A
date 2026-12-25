@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Bookmark } from 'lucide-react';
+import { ArrowDownRight, ArrowRight, ArrowUpRight, BellRing, Bookmark } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import type { Language, MarketRate } from '../types/market';
 import { formatSignedTaka, formatTaka, getPriceDelta, getTrendLabel } from '../utils/format';
@@ -45,7 +45,11 @@ export function RateRow({
   return (
     <div
       className={`group relative flex items-center gap-3 px-4 py-3 transition-colors duration-150 sm:px-5 ${
-        selected ? 'bg-accent-soft/65' : 'hover:bg-surface-subtle/70'
+        selected
+          ? 'bg-accent-soft/65'
+          : alertHit
+            ? 'bg-down-soft/35 hover:bg-down-soft/50'
+            : 'hover:bg-surface-subtle/70'
       }`}
     >
       <button
@@ -78,16 +82,31 @@ export function RateRow({
             <span>{unitLabel}</span>
             <span aria-hidden="true" className="mx-1.5">·</span>
             <span>{marketLabel}</span>
+            {rate.origin === 'imported' && (
+              <>
+                <span aria-hidden="true" className="mx-1.5">·</span>
+                <span className="font-medium text-ink">{t.importedLabel}</span>
+              </>
+            )}
             {(rate.liveReportCount ?? 0) > 0 && (
               <>
                 <span aria-hidden="true" className="mx-1.5">·</span>
-                <span className="font-medium text-accent">{t.live}</span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent align-middle">
+                  <span className="relative inline-flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
+                    <span className="animate-live-ring absolute inline-flex h-full w-full rounded-full bg-accent" />
+                    <span className="animate-live-pulse relative inline-flex h-1.5 w-1.5 rounded-full bg-accent" />
+                  </span>
+                  <span>{t.live}</span>
+                </span>
               </>
             )}
             {alertHit && (
               <>
                 <span aria-hidden="true" className="mx-1.5">·</span>
-                <span className="font-semibold text-down">{t.alertReached}</span>
+                <span className="animate-target-glow inline-flex items-center gap-1 rounded-md border border-down/35 bg-down-soft px-2 py-0.5 text-[11px] font-semibold text-down align-middle">
+                  <BellRing className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t.alertReached}</span>
+                </span>
               </>
             )}
           </p>
@@ -97,14 +116,20 @@ export function RateRow({
           <div className="font-mono text-[15px] font-semibold tabular-nums text-ink">
             {formatTaka(rate.price, { lang })}
           </div>
-          <div
-            className={`mt-0.5 flex items-center justify-end gap-0.5 text-xs font-medium tabular-nums ${trendColorClass}`}
-          >
-            <TrendIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              {direction === 'steady'
-                ? getTrendLabel(direction, lang)
-                : formatSignedTaka(diff, lang)}
+          <div className="mt-0.5 flex items-center justify-end">
+            <span
+              className={`inline-flex items-center gap-0.5 text-xs font-medium tabular-nums ${
+                direction === 'down'
+                  ? 'animate-drop-pulse rounded-md bg-down-soft px-1.5 py-0.5 font-semibold text-down'
+                  : trendColorClass
+              }`}
+            >
+              <TrendIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {direction === 'steady'
+                  ? getTrendLabel(direction, lang)
+                  : formatSignedTaka(diff, lang)}
+              </span>
             </span>
           </div>
         </div>

@@ -47,6 +47,9 @@
         "confirmCount": {
           "type": "number"
         },
+        "flagCount": {
+          "type": "number"
+        },
         "status": {
           "type": "string",
           "enum": ["active", "archived"]
@@ -98,9 +101,33 @@
       },
       "required": ["userId", "reportId", "createdAt"]
     },
+    "PriceFlag": {
+      "title": "PriceFlag",
+      "description": "Per-user flag record marking a suspicious price report; 3 flags auto-archive the report.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "reportId", "createdAt"]
+    },
     "ShopperPreferences": {
       "title": "ShopperPreferences",
-      "description": "Private synced shopper workspace preferences (saved items, checked items, quantities, budget, alerts, city, language).",
+      "description": "Private synced shopper workspace preferences (saved items, checked items, custom items, quantities, budget, alerts, city, language).",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -113,6 +140,9 @@
           "type": "array"
         },
         "checkedIds": {
+          "type": "array"
+        },
+        "customItems": {
           "type": "array"
         },
         "quantities": {
@@ -201,11 +231,15 @@
   "firestore": {
     "/priceReports/{reportId}": {
       "schema": { "$ref": "#/entities/PriceReport" },
-      "description": "Publicly readable active shopper-submitted local market price reports; verified signed-in users may submit and atomically confirm."
+      "description": "Publicly readable active shopper-submitted local market price reports; verified users may submit, confirm, and flag."
     },
     "/priceReports/{reportId}/confirmations/{userId}": {
       "schema": { "$ref": "#/entities/PriceConfirmation" },
-      "description": "Per-user confirmation markers preventing duplicate confirmations and keeping confirmCount in atomic sync."
+      "description": "Per-user confirmation markers preventing duplicate confirmations."
+    },
+    "/priceReports/{reportId}/flags/{userId}": {
+      "schema": { "$ref": "#/entities/PriceFlag" },
+      "description": "Per-user suspicious report flags enabling atomic auto-archiving at 3 flags."
     },
     "/users/{userId}/preferences/shopper": {
       "schema": { "$ref": "#/entities/ShopperPreferences" },

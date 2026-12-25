@@ -37,6 +37,7 @@ export function usePriceReports(user: User | null, authReady: boolean) {
   const [reports, setReports] = useState<PriceReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmedIds, setConfirmedIds] = useState<Record<string, boolean>>({});
+  const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
   const [reportsError, setReportsError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -70,6 +71,7 @@ export function usePriceReports(user: User | null, authReady: boolean) {
               price: data.price,
               note: typeof data.note === 'string' ? data.note : undefined,
               confirmCount: typeof data.confirmCount === 'number' ? data.confirmCount : 1,
+              flagCount: typeof data.flagCount === 'number' ? data.flagCount : 0,
               status: data.status === 'archived' ? 'archived' : 'active',
               createdAtMs: toMillis(data.createdAt),
               updatedAtMs: toMillis(data.updatedAt),
@@ -95,8 +97,50 @@ export function usePriceReports(user: User | null, authReady: boolean) {
     return unsubscribe;
   }, []);
 
-  // Check confirmation state for signed-in user on visible reports
+  // Reset and hydrate confirmation/flag markers for signed-in user on visible reports
   const uid = user?.uid;
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!uid) {
+      setConfirmedIds({});
+      setFlaggedIds({});
+      return;
+    }
+
+    const candidates = reports.filter((r) => r.authorUid !== uid).slice(0, 40);
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    async function hydrateMarkers() {
+      const nextConfirmed: Record<string, boolean> = {};
+      const nextFlagged: Record<string, boolean> = {};
+      await Promise.all(
+        candidates.map(async (r) => {
+          try {
+            const [cSnap, fSnap] = await Promise.all([
+              getDoc(doc(db, 'priceReports', r.id, 'confirmations', uid!)),
+              getDoc(doc(db, 'priceReports', r.id, 'flags', uid!)),
+            ]);
+            nextConfirmed[r.id] = cSnap.exists();
+            nextFlagged[r.id] = fSnap.exists();
+          } catch {
+            // Soft ignore individual marker check failures
+          }
+        })
+      );
+      if (!cancelled) {
+        setConfirmedIds((prev) => ({ ...prev, ...nextConfirmed }));
+        setFlaggedIds((prev) => ({ ...prev, ...nextFlagged }));
+      }
+    }
+
+    void hydrateMarkers();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, reports]);
+
   const checkReportConfirmed = useCallback(
     async (reportId: string): Promise<boolean> => {
       if (!authReady || !uid) return false;
@@ -146,6 +190,7 @@ export function usePriceReports(user: User | null, authReady: boolean) {
         productId: input.productId.slice(0, 64),
         price: cleanPrice,
         confirmCount: 1,
+        flagCount: 0,
         status: 'active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -209,6 +254,48 @@ export function usePriceReports(user: User | null, authReady: boolean) {
     [user, checkReportConfirmed]
   );
 
+  const flagReport = useCallback(
+    async (report: PriceReport): Promise<boolean> => {
+      if (!user) throw new Error('Sign in with Google to flag suspicious reports.');
+      if (report.authorUid === user.uid) {
+        throw new Error('You cannot flag your own report.');
+      }
+      if (flaggedIds[report.id]) return false;
+
+      const flagRef = doc(db, 'priceReports', report.id, 'flags', user.uid);
+      const reportRef = doc(db, 'priceReports', report.id);
+      const path = `priceReports/${report.id}/flags/${user.uid}`;
+
+      try {
+        const existingFlag = await getDoc(flagRef);
+        if (existingFlag.exists()) {
+          setFlaggedIds((prev) => ({ ...prev, [report.id]: true }));
+          return false;
+        }
+        const nextFlagCount = (report.flagCount ?? 0) + 1;
+        const nextStatus = nextFlagCount >= 3 ? 'archived' : 'active';
+
+        const batch = writeBatch(db);
+        batch.set(flagRef, {
+          userId: user.uid,
+          reportId: report.id,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(reportRef, {
+          flagCount: nextFlagCount,
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        setFlaggedIds((prev) => ({ ...prev, [report.id]: true }));
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [user, flaggedIds]
+  );
+
   const deleteReport = useCallback(
     async (reportId: string) => {
       if (!user) return;
@@ -227,9 +314,11 @@ export function usePriceReports(user: User | null, authReady: boolean) {
     loading,
     reportsError,
     confirmedIds,
+    flaggedIds,
     checkReportConfirmed,
     submitReport,
     toggleConfirm,
+    flagReport,
     deleteReport,
   };
 }
